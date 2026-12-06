@@ -1,5 +1,22 @@
+# Índice
 
-# Configurando Docker
+- [Configurando PostgreSQL no Docker](#configurando-postgresql-no-docker)
+- [Sequência de estudos](#sequência-de-estudos)
+- [Consulta a Dados (DQL)](#laboratório-prático-consulta-a-dados-dql-no-postgresql)
+- [Manipulação de Dados (DML) e Tratamento de NULL](#laboratório-prático-manipulação-de-dados-dml-e-tratamento-de-null-no-postgresql-psql)
+- [Estruturando os Dados (DDL) e sua Integridade](#laboratório-prático-ddl-e-integridade-no-postgresql)
+- [Gerenciamento de Transações (TCL)](#laboratório-prático-gerenciamento-de-transações-tcl-no-postgresql-psql)
+- [Controle de Acessos e dados (DCL)](#laboratório-prático-controle-de-acesso-e-dados-dcl-no-postgresql-psql)
+- [CREATE VIEW para Exposição Segura de Colunas](#laboratório-prático-create-view-para-exposição-segura-de-colunas-no-postgresql-psql)
+- [SQL Avançado](#laboratório-prático-sql-avançado-subconsultas-ctes-views-procedures-e-triggers-no-postgresql-psql)
+  - [Consultas Aninhadas](#2-consultas-aninhadas-in-tabela-derivada-escalar-all-any-e-correlacionadas)
+  - [CTEs (WITH), Escopo e Recursão (WITH RECURSIVE)](#3-ctes-with-escopo-e-recursão-with-recursive)
+  - [VIEW vs. MATERIALIZES VIEW](#4-view-vs-materialized-view)
+  - [Stored Procedure com Controle de Fluxo e Transação](#5-stored-procedure-plpgsql-com-controle-de-fluxo-e-transação)
+  - [Triggers](#6-triggers-eca-disable--enable-e-drop-trigger) 
+
+
+# Configurando PostgreSQL no Docker
 
 ## 1. Estrutura da pasta do projeto
 
