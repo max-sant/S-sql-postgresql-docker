@@ -1950,3 +1950,417 @@ DROP ROLE IF EXISTS usuario_consulta;
 \du
 ```
 *Resultado esperado:* O schema `view_segura_lab` e o usuário `usuario_consulta` não constam mais no banco.
+
+# Laboratório Prático: SQL Avançado (Subconsultas, CTEs, Views, Procedures e Triggers) no PostgreSQL (`psql`)
+
+Este roteiro consolida na prática no terminal `psql` do contêiner Docker do PostgreSQL os conceitos de **consultas aninhadas**, **CTEs (`WITH`)**, **views e materialized views**, **stored procedures (`PL/pgSQL`)** e **triggers (`ECA`)**, com verificações manuais em cada etapa.
+
+---
+
+## 1. Acesso ao `psql` e Preparação do Ambiente
+
+Acesse o terminal interativo do PostgreSQL no Docker e execute o script abaixo para criar o schema `sql_avancado_lab` e popular as tabelas de estudo:
+
+```bash
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+```sql
+CREATE SCHEMA IF NOT EXISTS sql_avancado_lab;
+SET search_path TO sql_avancado_lab, public;
+
+DROP TABLE IF EXISTS vendas;
+DROP TABLE IF EXISTS produtos;
+DROP TABLE IF EXISTS auxiliar;
+DROP TABLE IF EXISTS professor;
+DROP TABLE IF EXISTS funcionario;
+
+CREATE TABLE professor (
+    id INT PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60),
+    idade INT
+);
+
+CREATE TABLE auxiliar (
+    id INT PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60),
+    idade INT
+);
+
+CREATE TABLE funcionario (
+    id INT PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    tipo_contrato VARCHAR(30) NOT NULL
+);
+
+CREATE TABLE produtos (
+    id INT PRIMARY KEY,
+    nome VARCHAR(80) NOT NULL,
+    estoque INT NOT NULL CHECK (estoque >= 0)
+);
+
+CREATE TABLE vendas (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    produto_id INT NOT NULL REFERENCES produtos(id),
+    quantidade INT NOT NULL CHECK (quantidade > 0),
+    data_venda TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO professor (id, nome, departamento, idade) VALUES
+    (1, 'Ana',      'Matemática', 45),
+    (2, 'Alex',     'Matemática', 31),
+    (3, 'Marcos',   'Matemática', 32),
+    (4, 'Bruno',    'Humanas',    28),
+    (5, 'Clara',    'Física',     38),
+    (6, 'Sem Dept', NULL,         40);
+
+INSERT INTO auxiliar (id, nome, departamento, idade) VALUES
+    (1, 'Lucas',  'Matemática', 22),
+    (2, 'Marina', 'Matemática', 26),
+    (3, 'Pedro',  'Humanas',    30),
+    (4, 'Julia',  'Letras',     24);
+
+INSERT INTO funcionario (id, nome, tipo_contrato) VALUES
+    (1, 'Helena Silva', 'temporario'),
+    (2, 'Rafael Costa', 'permanente');
+
+INSERT INTO produtos (id, nome, estoque) VALUES
+    (1, 'Teclado Mecânico', 10),
+    (2, 'Mouse Sem Fio',    4);
+```
+
+**Verificação manual da carga inicial:**
+```sql
+SELECT 'professor' AS tabela, COUNT(*) FROM professor
+UNION ALL
+SELECT 'auxiliar', COUNT(*) FROM auxiliar
+UNION ALL
+SELECT 'funcionario', COUNT(*) FROM funcionario
+UNION ALL
+SELECT 'produtos', COUNT(*) FROM produtos;
+```
+*Resultado esperado:* `professor = 6`, `auxiliar = 4`, `funcionario = 2` e `produtos = 2`.
+
+---
+
+## 2. Consultas Aninhadas (`IN`, Tabela Derivada, Escalar, `ALL`, `ANY` e Correlacionadas)
+
+### 2.1. Subconsulta com `IN` e Tabela Derivada (`FROM (...) AS alias`)
+
+```sql
+-- 1. Professores em departamentos que possuem ao menos um auxiliar (via IN)
+SELECT id, nome, departamento, idade
+FROM professor
+WHERE departamento IN (
+    SELECT departamento
+    FROM auxiliar
+    WHERE departamento IS NOT NULL
+)
+ORDER BY id;
+
+-- 2. Tabela derivada no FROM: pareamento professor + auxiliar do mesmo departamento
+SELECT pa.nome_prof, pa.nome_aux, pa.departamento
+FROM (
+    SELECT
+        p.nome AS nome_prof,
+        a.nome AS nome_aux,
+        p.departamento
+    FROM professor p
+    JOIN auxiliar a
+        ON p.departamento = a.departamento
+) AS pa
+ORDER BY pa.nome_prof, pa.nome_aux;
+```
+
+**Verificação manual:**
+* Em `1`, retornam os professores de `Matemática` e `Humanas` (departamentos presentes em `auxiliar`); `Clara` (`Física`) e `Sem Dept` (`NULL`) ficam de fora.
+* Em `2`, cada professor é exibido junto com o(s) auxiliar(es) do mesmo departamento.
+
+### 2.2. Subconsulta Escalar no `SELECT` e Quantificadores `ALL` e `ANY` (`SOME`)
+
+```sql
+-- 3. Subconsulta escalar no SELECT: idade individual vs. média geral de idade dos professores
+SELECT
+    nome,
+    idade,
+    ROUND((SELECT AVG(idade) FROM professor), 2) AS media_idade_geral
+FROM professor
+ORDER BY id;
+
+-- 4. > ALL: mais velho que TODOS os auxiliares (equivale a > MAX(idade) dos auxiliares)
+SELECT nome, idade, departamento
+FROM professor
+WHERE idade > ALL (
+    SELECT idade FROM auxiliar WHERE idade IS NOT NULL
+)
+ORDER BY id;
+
+-- 5. > ANY: mais velho que PELO MENOS UM auxiliar (equivale a > MIN(idade) dos auxiliares)
+SELECT nome, idade, departamento
+FROM professor
+WHERE idade > ANY (
+    SELECT idade FROM auxiliar WHERE idade IS NOT NULL
+)
+ORDER BY id;
+
+-- 6. = ANY: logicamente equivalente a IN
+SELECT nome, idade
+FROM professor
+WHERE idade = ANY (
+    SELECT idade FROM auxiliar WHERE idade IS NOT NULL
+);
+```
+
+**Verificação manual:**
+* Como as idades em `auxiliar` são `22, 26, 30, 24`, o filtro `> ALL` exige `idade > 30` (`Ana = 45`, `Alex = 31`, `Marcos = 32`, `Clara = 38`, `Sem Dept = 40`).
+* O filtro `> ANY` exige `idade > 22`, incluindo também `Bruno` (`idade = 28`).
+
+### 2.3. Subconsultas Correlacionadas e `EXISTS` / `NOT EXISTS`
+
+```sql
+-- 7. Correlacionada: professores mais velhos que a média de idade dos auxiliares do MESMO departamento
+SELECT p.nome, p.idade, p.departamento
+FROM professor p
+WHERE p.idade > (
+    SELECT AVG(a.idade)
+    FROM auxiliar a
+    WHERE a.departamento = p.departamento
+)
+ORDER BY p.id;
+
+-- 8. EXISTS: professores em departamentos que têm pelo menos um auxiliar
+SELECT p.nome, p.departamento
+FROM professor p
+WHERE EXISTS (
+    SELECT 1
+    FROM auxiliar a
+    WHERE a.departamento = p.departamento
+)
+ORDER BY p.id;
+
+-- 9. NOT EXISTS: professores em departamentos SEM nenhum auxiliar (seguro com NULL)
+SELECT p.nome, p.departamento
+FROM professor p
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM auxiliar a
+    WHERE a.departamento = p.departamento
+)
+ORDER BY p.id;
+```
+
+**Verificação manual:**
+* Em `7`, no departamento `Matemática`, a média dos auxiliares `Lucas (22)` e `Marina (26)` é `24.0`; os professores de `Matemática` com idade acima de `24.0` são `Ana (45)`, `Alex (31)` e `Marcos (32)`.
+* Em `9`, retornam `Clara` (`Física`) e `Sem Dept` (`NULL`), pois nenhum auxiliar está nesses departamentos.
+
+---
+
+## 3. CTEs (`WITH`), Escopo e Recursão (`WITH RECURSIVE`)
+
+### 3.1. Escopo da CTE (válida apenas na instrução imediata)
+
+```sql
+-- 1. CTE usada na consulta imediata
+WITH departamentos_auxiliares AS (
+    SELECT DISTINCT departamento
+    FROM auxiliar
+    WHERE departamento IS NOT NULL
+)
+SELECT p.id, p.nome, p.departamento
+FROM professor p
+WHERE p.departamento IN (SELECT departamento FROM departamentos_auxiliares)
+ORDER BY p.id;
+
+-- 2. Tentativa de consultar a CTE em outra instrução (deve gerar ERRO)
+SELECT * FROM departamentos_auxiliares;
+```
+*Comprovação manual:* A segunda consulta retorna `ERROR: relation "departamentos_auxiliares" does not exist`, confirmando que a CTE existe apenas durante a instrução em que foi declarada.
+
+### 3.2. Expansão: CTE Recursiva (`WITH RECURSIVE`) para Sequências e Hierarquias
+
+```sql
+WITH RECURSIVE calendario_semana AS (
+    SELECT DATE '2026-12-01' AS dia
+    UNION ALL
+    SELECT (dia + INTERVAL '1 day')::date
+    FROM calendario_semana
+    WHERE dia < DATE '2026-12-07'
+)
+SELECT dia, TO_CHAR(dia, 'Day') AS dia_semana
+FROM calendario_semana
+ORDER BY dia;
+```
+*Comprovação manual:* Gera os 7 dias de `2026-12-01` a `2026-12-07` sem precisar de tabela auxiliar no banco.
+
+---
+
+## 4. `VIEW` vs. `MATERIALIZED VIEW`
+
+```sql
+-- 1. View tradicional (consulta armazenada; reflete mudanças em tempo real)
+CREATE OR REPLACE VIEW vw_professores_matematica AS
+SELECT id, nome, departamento, idade
+FROM professor
+WHERE departamento = 'Matemática';
+
+-- 2. Materialized View (persiste resultado em disco; exige REFRESH para refletir novidades)
+CREATE MATERIALIZED VIEW mv_professores_matematica AS
+SELECT id, nome, departamento, idade
+FROM professor
+WHERE departamento = 'Matemática';
+```
+
+**Verificação manual do comportamento dinâmico vs. estático:**
+```sql
+-- Insere um novo professor de Matemática
+INSERT INTO professor (id, nome, departamento, idade)
+VALUES (7, 'Beatriz', 'Matemática', 29);
+
+-- View tradicional já mostra Beatriz imediatamente
+SELECT COUNT(*) AS qtd_view FROM vw_professores_matematica;
+
+-- Materialized View ainda mostra a contagem anterior até o REFRESH
+SELECT COUNT(*) AS qtd_matview_antes FROM mv_professores_matematica;
+
+-- Atualiza a Materialized View e confere novamente
+REFRESH MATERIALIZED VIEW mv_professores_matematica;
+SELECT COUNT(*) AS qtd_matview_depois FROM mv_professores_matematica;
+```
+*Comprovação manual:* `qtd_view` já inclui `Beatriz`, `qtd_matview_antes` mantém o valor antigo e `qtd_matview_depois` passa a incluir `Beatriz` após `REFRESH MATERIALIZED VIEW`.
+
+---
+
+## 5. Stored Procedure (`PL/pgSQL`) com Controle de Fluxo e Transação
+
+No PostgreSQL, uma *stored procedure* em `PL/pgSQL` encapsula regras de negócio e pode executar `COMMIT` / `ROLLBACK` ou validar condições antes de alterar tabelas:
+
+```sql
+CREATE OR REPLACE PROCEDURE registrar_venda(
+    IN p_produto_id INT,
+    IN p_quantidade INT
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_estoque_atual INT;
+BEGIN
+    IF p_quantidade <= 0 THEN
+        RAISE EXCEPTION 'Quantidade deve ser maior que zero (recebido: %)', p_quantidade;
+    END IF;
+
+    SELECT estoque
+    INTO v_estoque_atual
+    FROM produtos
+    WHERE id = p_produto_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Produto ID % não encontrado.', p_produto_id;
+    END IF;
+
+    IF v_estoque_atual >= p_quantidade THEN
+        INSERT INTO vendas (produto_id, quantidade, data_venda)
+        VALUES (p_produto_id, p_quantidade, CURRENT_TIMESTAMP);
+
+        UPDATE produtos
+        SET estoque = estoque - p_quantidade
+        WHERE id = p_produto_id;
+
+        RAISE NOTICE 'Venda registrada com sucesso! Estoque anterior: %, novo estoque: %',
+            v_estoque_atual, v_estoque_atual - p_quantidade;
+    ELSE
+        RAISE EXCEPTION 'Estoque insuficiente para produto ID % (disponível: %, solicitado: %).',
+            p_produto_id, v_estoque_atual, p_quantidade;
+    END IF;
+END;
+$$;
+```
+
+**Verificação manual da procedure:**
+```sql
+-- Cenário 1: venda válida de 3 unidades do produto ID 1 (estoque 10 -> 7)
+CALL registrar_venda(1, 3);
+SELECT id, nome, estoque FROM produtos WHERE id = 1;
+SELECT id, produto_id, quantidade FROM vendas WHERE produto_id = 1;
+
+-- Cenário 2: tentativa de venda acima do estoque (deve falhar e não alterar estoque)
+CALL registrar_venda(1, 50);
+```
+*Comprovação manual:* Na venda de `3` unidades, `estoque` cai de `10` para `7` e a venda é gravada em `vendas`; na venda de `50` unidades, o PostgreSQL levanta exceção e mantém `estoque = 7`.
+
+---
+
+## 6. Triggers (`ECA`), `DISABLE` / `ENABLE` e `DROP TRIGGER`
+
+No PostgreSQL, o gatilho segue o modelo **Evento (`AFTER INSERT OR UPDATE`) + Condição (`WHEN`) + Ação (`EXECUTE FUNCTION`)**:
+
+```sql
+-- 1. Função de gatilho que replica funcionário permanente para professor (evitando duplicidade)
+CREATE OR REPLACE FUNCTION fn_replicar_funcionario_professor()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO professor (id, nome, departamento, idade)
+    VALUES (NEW.id + 100, NEW.nome, 'Geral', 30)
+    ON CONFLICT (id) DO UPDATE
+        SET nome = EXCLUDED.nome;
+
+    RETURN NEW;
+END;
+$$;
+
+-- 2. Criação do trigger em nível de linha com condição WHEN
+CREATE TRIGGER trg_replicar_funcionario_professor
+AFTER INSERT OR UPDATE ON funcionario
+FOR EACH ROW
+WHEN (NEW.tipo_contrato = 'permanente')
+EXECUTE FUNCTION fn_replicar_funcionario_professor();
+```
+
+**Verificação manual do trigger, desativação (`DISABLE`) e remoção (`DROP`):**
+```sql
+-- 1. Inserir funcionário permanente dispara o trigger
+INSERT INTO funcionario (id, nome, tipo_contrato)
+VALUES (3, 'Camila Torres', 'permanente');
+
+SELECT id, nome FROM professor WHERE id = 103;
+
+-- 2. Desativar o trigger temporariamente e testar nova inserção permanente
+ALTER TABLE funcionario DISABLE TRIGGER trg_replicar_funcionario_professor;
+
+INSERT INTO funcionario (id, nome, tipo_contrato)
+VALUES (4, 'Lucas Mendes', 'permanente');
+
+-- Não deve criar id = 104 em professor enquanto estiver desativado
+SELECT id, nome FROM professor WHERE id = 104;
+
+-- 3. Reativar o trigger e testar novamente
+ALTER TABLE funcionario ENABLE TRIGGER trg_replicar_funcionario_professor;
+
+UPDATE funcionario
+SET tipo_contrato = 'permanente'
+WHERE id = 1;
+
+SELECT id, nome FROM professor WHERE id = 101;
+
+-- 4. Remover o trigger e a função associada
+DROP TRIGGER IF EXISTS trg_replicar_funcionario_professor ON funcionario;
+DROP FUNCTION IF EXISTS fn_replicar_funcionario_professor();
+```
+*Comprovação manual:* `id = 103` é criado com o trigger ativo; `id = 104` não é criado quando o trigger está `DISABLE`; `id = 101` é criado após `ENABLE`; e ao final o gatilho é removido com `DROP TRIGGER`.
+
+---
+
+## 7. Limpeza Final do Schema de Teste
+
+```sql
+DROP SCHEMA IF EXISTS sql_avancado_lab CASCADE;
+```
+
+**Verificação final:**
+```sql
+\dn
+```
+*Resultado esperado:* `sql_avancado_lab` não aparece mais na lista de schemas.
